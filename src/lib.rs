@@ -14,7 +14,7 @@ mod types;
 pub use error::Error;
 #[cfg(target_os = "macos")]
 pub use metal::{
-    Buffer, CommandEncoder, ComputePass, ComputePipeline, Device, Readback, RenderPass,
-    RenderPipeline, ShaderModule, Submission, Texture,
+    Buffer, CVPixelBuffer, CommandEncoder, ComputePass, ComputePipeline, Device, Readback,
+    RenderPass, RenderPipeline, ShaderModule, Submission, Texture,
 };
 pub use types::{Blend, Format, LoadOp, TextureDescriptor, TextureUsage};

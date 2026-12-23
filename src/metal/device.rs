@@ -147,7 +147,6 @@ impl Device {
         ComputePipeline::new(&self.device, module, entry)
     }
 
-    #[allow(dead_code)] // used by Task 5
     pub(crate) fn raw(&self) -> &ProtocolObject<dyn MTLDevice> {
         &self.device
     }
