@@ -10,8 +10,9 @@ use objc2_metal::{
 };
 
 use crate::metal::encoder::CommandEncoder;
+use crate::metal::pipeline::{RenderPipeline, ShaderModule};
 use crate::metal::resource::{Buffer, Readback, Texture};
-use crate::{Error, Format, TextureDescriptor};
+use crate::{Blend, Error, Format, TextureDescriptor};
 
 // `MTLCreateSystemDefaultDevice` returns `nil` on macOS unless CoreGraphics is linked.
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -120,7 +121,24 @@ impl Device {
         CommandEncoder::new(&self.queue)
     }
 
-    #[allow(dead_code)] // used by Task 3/4/5
+    /// Parses, validates, translates, and compiles a WGSL shader module.
+    pub fn shader_module(&self, wgsl: &str) -> Result<ShaderModule, Error> {
+        ShaderModule::from_wgsl(&self.device, wgsl)
+    }
+
+    /// Builds a render pipeline from the named vertex and fragment entry points of `module`.
+    pub fn render_pipeline(
+        &self,
+        module: &ShaderModule,
+        vertex: &str,
+        fragment: &str,
+        target: Format,
+        blend: Blend,
+    ) -> Result<RenderPipeline, Error> {
+        RenderPipeline::new(&self.device, module, vertex, fragment, target, blend)
+    }
+
+    #[allow(dead_code)] // used by Task 5
     pub(crate) fn raw(&self) -> &ProtocolObject<dyn MTLDevice> {
         &self.device
     }

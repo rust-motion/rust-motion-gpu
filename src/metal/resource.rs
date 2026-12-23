@@ -15,7 +15,6 @@ pub(crate) type CommandBufferSlot =
 /// Immutable GPU buffer containing bytes uploaded at creation time.
 #[derive(Debug)]
 pub struct Buffer {
-    #[allow(dead_code)] // used by Task 3/4
     raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     len: u64,
 }
@@ -35,7 +34,6 @@ impl Buffer {
         self.len == 0
     }
 
-    #[allow(dead_code)] // used by Task 3/4
     pub(crate) fn raw(&self) -> &ProtocolObject<dyn MTLBuffer> {
         &self.raw
     }

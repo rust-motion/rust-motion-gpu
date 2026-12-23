@@ -41,3 +41,12 @@ pub enum LoadOp {
     /// Clear the target to the given RGBA color before drawing.
     Clear([f32; 4]),
 }
+
+/// Color blending mode for a render pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blend {
+    /// Overwrite the destination pixel with the fragment output.
+    Replace,
+    /// Standard premultiplied-alpha source-over blending.
+    PremultipliedSourceOver,
+}

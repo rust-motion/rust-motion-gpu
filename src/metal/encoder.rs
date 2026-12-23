@@ -1,18 +1,26 @@
 //! Metal command encoding, passes, and submissions.
 
 use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLLoadAction, MTLOrigin, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLSize,
-    MTLStoreAction,
+    MTLLoadAction, MTLOrigin, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLSize, MTLStoreAction,
 };
 
-use crate::metal::resource::{CommandBufferSlot, Readback, Texture, wait_for_command_buffer};
-use crate::{Error, LoadOp};
+use crate::metal::pipeline::RenderPipeline;
+use crate::metal::resource::{
+    Buffer, CommandBufferSlot, Readback, Texture, wait_for_command_buffer,
+};
+use crate::shader::{Binding, BindingKind, SIZES_BUFFER_SLOT};
+use crate::{Error, Format, LoadOp};
+
+const USER_BINDING_COUNT: usize = 30;
 
 /// Records render passes and readback copies into a single Metal command buffer.
 #[derive(Debug)]
@@ -66,7 +74,11 @@ impl CommandEncoder {
             .ok_or(Error::Allocation("render command encoder"))?;
         let guard = RenderEncoderGuard { encoder };
         let mut pass = RenderPass {
-            _encoder: &guard.encoder,
+            encoder: &guard.encoder,
+            target_format: target.format(),
+            pipeline: None,
+            pipeline_dirty: false,
+            buffer_sizes: [None; USER_BINDING_COUNT],
         };
         encode(&mut pass)
     }
@@ -138,7 +150,152 @@ impl CommandEncoder {
 
 /// Active render pass encoder.
 pub struct RenderPass<'a> {
-    _encoder: &'a ProtocolObject<dyn MTLRenderCommandEncoder>,
+    encoder: &'a ProtocolObject<dyn MTLRenderCommandEncoder>,
+    target_format: Format,
+    pipeline: Option<RenderPipeline>,
+    pipeline_dirty: bool,
+    buffer_sizes: [Option<u64>; USER_BINDING_COUNT],
+}
+
+impl RenderPass<'_> {
+    /// Binds the render pipeline used by subsequent draws.
+    ///
+    /// The state is applied to Metal lazily in [`Self::draw`] after validating target-format
+    /// compatibility so a mismatched pipeline cannot trigger a Metal validation assertion.
+    pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        self.pipeline = Some(pipeline.clone());
+        self.pipeline_dirty = true;
+    }
+
+    /// Binds a buffer at `slot` for both the vertex and fragment stages.
+    pub fn set_buffer(&mut self, slot: u32, buffer: &Buffer) {
+        let Ok(index) = usize::try_from(slot) else {
+            return;
+        };
+        if index >= USER_BINDING_COUNT {
+            return;
+        }
+        // SAFETY: `index` is strictly less than 30 (leaving slot 30 reserved for buffer sizes),
+        // `offset` is 0, and Metal retains the bound buffer for the command buffer's lifetime.
+        unsafe {
+            self.encoder
+                .setVertexBuffer_offset_atIndex(Some(buffer.raw()), 0, index);
+            self.encoder
+                .setFragmentBuffer_offset_atIndex(Some(buffer.raw()), 0, index);
+        }
+        self.buffer_sizes[index] = Some(buffer.len());
+    }
+
+    /// Checks pipeline compatibility and resource bindings, then records an instanced draw.
+    pub fn draw(&mut self, vertices: u32, instances: u32) -> Result<(), Error> {
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .ok_or_else(|| Error::Pipeline("no render pipeline is bound".into()))?;
+        let meta = pipeline.meta();
+        if meta.target != self.target_format {
+            return Err(Error::Pipeline(format!(
+                "pipeline target format {:?} does not match render pass target format {:?}",
+                meta.target, self.target_format
+            )));
+        }
+        check_buffer_bindings(&meta.bindings, &self.buffer_sizes)?;
+        if vertices == 0 || instances == 0 {
+            return Ok(());
+        }
+
+        if self.pipeline_dirty {
+            self.encoder.setRenderPipelineState(pipeline.raw());
+            self.pipeline_dirty = false;
+        }
+
+        if !meta.sized_bindings.is_empty() {
+            let sizes = collect_buffer_sizes(&meta.sized_bindings, &self.buffer_sizes)?;
+            let byte_len = std::mem::size_of_val(sizes.as_slice());
+            let ptr = NonNull::new(sizes.as_ptr().cast_mut().cast::<c_void>())
+                .ok_or(Error::Allocation("buffer sizes pointer"))?;
+            // SAFETY: `sizes` is a non-empty Vec<u32> of at most 30 elements (<= 120 bytes, well
+            // under Metal's 4096-byte `setBytes` limit), and Metal copies it synchronously.
+            unsafe {
+                self.encoder.setVertexBytes_length_atIndex(
+                    ptr,
+                    byte_len,
+                    usize::from(SIZES_BUFFER_SLOT),
+                );
+                self.encoder.setFragmentBytes_length_atIndex(
+                    ptr,
+                    byte_len,
+                    usize::from(SIZES_BUFFER_SLOT),
+                );
+            }
+        }
+
+        // SAFETY: Pipeline, target format, all required bindings, and the runtime-array sizes
+        // buffer have been validated and bound; `vertices` and `instances` are both non-zero.
+        unsafe {
+            self.encoder
+                .drawPrimitives_vertexStart_vertexCount_instanceCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    vertices as usize,
+                    instances as usize,
+                );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_buffer_bindings(
+    bindings: &[Binding],
+    buffer_sizes: &[Option<u64>; USER_BINDING_COUNT],
+) -> Result<(), Error> {
+    for binding in bindings {
+        let slot = usize::try_from(binding.slot)
+            .ok()
+            .filter(|&i| i < USER_BINDING_COUNT)
+            .ok_or_else(|| Error::Binding(format!("slot {} is out of range", binding.slot)))?;
+        match binding.kind {
+            BindingKind::Buffer { min_size } => {
+                let bound = buffer_sizes[slot].ok_or_else(|| {
+                    Error::Binding(format!("missing buffer at slot {}", binding.slot))
+                })?;
+                if bound < min_size {
+                    return Err(Error::Binding(format!(
+                        "buffer at slot {} is {bound} bytes, shader requires at least {min_size}",
+                        binding.slot
+                    )));
+                }
+            }
+            BindingKind::Texture | BindingKind::StorageTexture { .. } => {
+                return Err(Error::Binding(format!(
+                    "texture binding at slot {} is not supported in render passes",
+                    binding.slot
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_buffer_sizes(
+    sized_bindings: &[u32],
+    buffer_sizes: &[Option<u64>; USER_BINDING_COUNT],
+) -> Result<Vec<u32>, Error> {
+    let mut out = Vec::with_capacity(sized_bindings.len());
+    for &slot in sized_bindings {
+        let len = usize::try_from(slot)
+            .ok()
+            .filter(|&i| i < USER_BINDING_COUNT)
+            .and_then(|i| buffer_sizes[i])
+            .unwrap_or(0);
+        let len_u32 = u32::try_from(len).map_err(|_| {
+            Error::Binding(format!(
+                "buffer at slot {slot} is {len} bytes, exceeding u32::MAX"
+            ))
+        })?;
+        out.push(len_u32);
+    }
+    Ok(out)
 }
 
 /// Submitted GPU command buffer handle.

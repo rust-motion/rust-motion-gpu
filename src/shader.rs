@@ -1,6 +1,6 @@
 //! WGSL parsing, validation, reflection, and translation to MSL.
 
-#![allow(dead_code)] // used from Task 3
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))] // until the Vulkan backend
 
 use std::collections::BTreeMap;
 
