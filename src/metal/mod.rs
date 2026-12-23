@@ -6,6 +6,6 @@ mod pipeline;
 mod resource;
 
 pub use device::Device;
-pub use encoder::{CommandEncoder, RenderPass, Submission};
-pub use pipeline::{RenderPipeline, ShaderModule};
+pub use encoder::{CommandEncoder, ComputePass, RenderPass, Submission};
+pub use pipeline::{ComputePipeline, RenderPipeline, ShaderModule};
 pub use resource::{Buffer, Readback, Texture};

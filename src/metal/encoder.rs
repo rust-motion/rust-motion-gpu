@@ -9,16 +9,16 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLLoadAction, MTLOrigin, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLSize, MTLStoreAction,
+    MTLComputeCommandEncoder, MTLLoadAction, MTLOrigin, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLSize, MTLStoreAction,
 };
 
-use crate::metal::pipeline::RenderPipeline;
+use crate::metal::pipeline::{ComputePipeline, RenderPipeline};
 use crate::metal::resource::{
     Buffer, CommandBufferSlot, Readback, Texture, wait_for_command_buffer,
 };
 use crate::shader::{Binding, BindingKind, SIZES_BUFFER_SLOT};
-use crate::{Error, Format, LoadOp};
+use crate::{Error, Format, LoadOp, TextureUsage};
 
 const USER_BINDING_COUNT: usize = 30;
 
@@ -79,6 +79,26 @@ impl CommandEncoder {
             pipeline: None,
             pipeline_dirty: false,
             buffer_sizes: [None; USER_BINDING_COUNT],
+        };
+        encode(&mut pass)
+    }
+
+    /// Encodes a compute pass.
+    pub fn compute_pass<F>(&mut self, encode: F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut ComputePass<'_>) -> Result<(), Error>,
+    {
+        let encoder = self
+            .command_buffer
+            .computeCommandEncoder()
+            .ok_or(Error::Allocation("compute command encoder"))?;
+        let guard = ComputeEncoderGuard { encoder };
+        let mut pass = ComputePass {
+            encoder: &guard.encoder,
+            pipeline: None,
+            pipeline_dirty: false,
+            buffer_sizes: [None; USER_BINDING_COUNT],
+            textures: [None; USER_BINDING_COUNT],
         };
         encode(&mut pass)
     }
@@ -298,6 +318,154 @@ pub(crate) fn collect_buffer_sizes(
     Ok(out)
 }
 
+/// Active compute pass encoder.
+pub struct ComputePass<'a> {
+    encoder: &'a ProtocolObject<dyn MTLComputeCommandEncoder>,
+    pipeline: Option<ComputePipeline>,
+    pipeline_dirty: bool,
+    buffer_sizes: [Option<u64>; USER_BINDING_COUNT],
+    textures: [Option<(Format, TextureUsage)>; USER_BINDING_COUNT],
+}
+
+impl ComputePass<'_> {
+    /// Binds the compute pipeline used by subsequent dispatches.
+    pub fn set_pipeline(&mut self, pipeline: &ComputePipeline) {
+        self.pipeline = Some(pipeline.clone());
+        self.pipeline_dirty = true;
+    }
+
+    /// Binds a buffer at `slot`.
+    pub fn set_buffer(&mut self, slot: u32, buffer: &Buffer) {
+        let Ok(index) = usize::try_from(slot) else {
+            return;
+        };
+        if index >= USER_BINDING_COUNT {
+            return;
+        }
+        // SAFETY: `index` is strictly less than 30 (leaving slot 30 reserved for buffer sizes),
+        // `offset` is 0, and Metal retains the bound buffer for the command buffer's lifetime.
+        unsafe {
+            self.encoder
+                .setBuffer_offset_atIndex(Some(buffer.raw()), 0, index);
+        }
+        self.buffer_sizes[index] = Some(buffer.len());
+    }
+
+    /// Binds a texture at `slot`.
+    pub fn set_texture(&mut self, slot: u32, texture: &Texture) {
+        let Ok(index) = usize::try_from(slot) else {
+            return;
+        };
+        if index >= USER_BINDING_COUNT {
+            return;
+        }
+        // SAFETY: `index` is strictly less than 30, and Metal retains the bound texture for the
+        // command buffer's lifetime.
+        unsafe {
+            self.encoder.setTexture_atIndex(Some(texture.raw()), index);
+        }
+        self.textures[index] = Some((texture.format(), texture.usage()));
+    }
+
+    /// Checks resource bindings, then dispatches `(x, y, z)` workgroups.
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) -> Result<(), Error> {
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .ok_or_else(|| Error::Pipeline("no compute pipeline is bound".into()))?;
+        let meta = pipeline.meta();
+        check_compute_bindings(&meta.bindings, &self.buffer_sizes, &self.textures)?;
+        if x == 0 || y == 0 || z == 0 {
+            return Ok(());
+        }
+
+        if self.pipeline_dirty {
+            self.encoder.setComputePipelineState(pipeline.raw());
+            self.pipeline_dirty = false;
+        }
+
+        if !meta.sized_bindings.is_empty() {
+            let sizes = collect_buffer_sizes(&meta.sized_bindings, &self.buffer_sizes)?;
+            let byte_len = std::mem::size_of_val(sizes.as_slice());
+            let ptr = NonNull::new(sizes.as_ptr().cast_mut().cast::<c_void>())
+                .ok_or(Error::Allocation("buffer sizes pointer"))?;
+            // SAFETY: `sizes` is a non-empty Vec<u32> of at most 30 elements (<= 120 bytes, well
+            // under Metal's 4096-byte `setBytes` limit), and Metal copies it synchronously.
+            unsafe {
+                self.encoder
+                    .setBytes_length_atIndex(ptr, byte_len, usize::from(SIZES_BUFFER_SLOT));
+            }
+        }
+
+        let [wx, wy, wz] = meta.workgroup_size;
+        self.encoder.dispatchThreadgroups_threadsPerThreadgroup(
+            MTLSize {
+                width: x as usize,
+                height: y as usize,
+                depth: z as usize,
+            },
+            MTLSize {
+                width: wx as usize,
+                height: wy as usize,
+                depth: wz as usize,
+            },
+        );
+        Ok(())
+    }
+}
+
+pub(crate) fn check_compute_bindings(
+    bindings: &[Binding],
+    buffer_sizes: &[Option<u64>; USER_BINDING_COUNT],
+    textures: &[Option<(Format, TextureUsage)>; USER_BINDING_COUNT],
+) -> Result<(), Error> {
+    for binding in bindings {
+        let slot = usize::try_from(binding.slot)
+            .ok()
+            .filter(|&i| i < USER_BINDING_COUNT)
+            .ok_or_else(|| Error::Binding(format!("slot {} is out of range", binding.slot)))?;
+        match binding.kind {
+            BindingKind::Buffer { min_size } => {
+                let bound = buffer_sizes[slot].ok_or_else(|| {
+                    Error::Binding(format!("missing buffer at slot {}", binding.slot))
+                })?;
+                if bound < min_size {
+                    return Err(Error::Binding(format!(
+                        "buffer at slot {} is {bound} bytes, shader requires at least {min_size}",
+                        binding.slot
+                    )));
+                }
+            }
+            BindingKind::Texture => {
+                if textures[slot].is_none() {
+                    return Err(Error::Binding(format!(
+                        "missing texture at slot {}",
+                        binding.slot
+                    )));
+                }
+            }
+            BindingKind::StorageTexture { format } => {
+                let (bound_format, usage) = textures[slot].ok_or_else(|| {
+                    Error::Binding(format!("missing storage texture at slot {}", binding.slot))
+                })?;
+                if !usage.storage {
+                    return Err(Error::Binding(format!(
+                        "texture at slot {} was not created with storage usage",
+                        binding.slot
+                    )));
+                }
+                if bound_format != format {
+                    return Err(Error::Binding(format!(
+                        "storage texture at slot {} has format {bound_format:?}, shader requires {format:?}",
+                        binding.slot
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Submitted GPU command buffer handle.
 #[derive(Debug)]
 pub struct Submission {
@@ -316,6 +484,16 @@ struct RenderEncoderGuard {
 }
 
 impl Drop for RenderEncoderGuard {
+    fn drop(&mut self) {
+        self.encoder.endEncoding();
+    }
+}
+
+struct ComputeEncoderGuard {
+    encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+}
+
+impl Drop for ComputeEncoderGuard {
     fn drop(&mut self) {
         self.encoder.endEncoding();
     }

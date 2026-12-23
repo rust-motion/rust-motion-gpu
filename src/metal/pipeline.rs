@@ -7,8 +7,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLCompileOptions, MTLDevice, MTLFunction,
-    MTLLanguageVersion, MTLLibrary, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLBlendFactor, MTLBlendOperation, MTLCompileOptions, MTLComputePipelineState, MTLDevice,
+    MTLFunction, MTLLanguageVersion, MTLLibrary, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState,
 };
 
 use crate::metal::device::pixel_format;
@@ -139,6 +140,77 @@ impl RenderPipeline {
     }
 
     pub(crate) fn meta(&self) -> &Rc<RenderPipelineMeta> {
+        &self.meta
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ComputePipelineMeta {
+    pub workgroup_size: [u32; 3],
+    pub bindings: Vec<Binding>,
+    pub sized_bindings: Vec<u32>,
+}
+
+/// Compiled Metal compute pipeline state and its reflected binding requirements.
+#[derive(Debug, Clone)]
+pub struct ComputePipeline {
+    raw: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    meta: Rc<ComputePipelineMeta>,
+}
+
+impl ComputePipeline {
+    pub(crate) fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        module: &ShaderModule,
+        entry: &str,
+    ) -> Result<Self, Error> {
+        let ep = module.entry_point(entry, Stage::Compute)?;
+        let [wx, wy, wz] = ep.workgroup_size;
+        let max = device.maxThreadsPerThreadgroup();
+        if wx == 0
+            || wy == 0
+            || wz == 0
+            || wx as usize > max.width
+            || wy as usize > max.height
+            || wz as usize > max.depth
+        {
+            return Err(Error::Pipeline(format!(
+                "workgroup size ({wx}, {wy}, {wz}) exceeds device limit ({}, {}, {})",
+                max.width, max.height, max.depth
+            )));
+        }
+
+        let function = module.function(ep)?;
+        let raw = device
+            .newComputePipelineStateWithFunction_error(&function)
+            .map_err(|error| Error::Pipeline(error.localizedDescription().to_string()))?;
+
+        let total = (wx as usize)
+            .checked_mul(wy as usize)
+            .and_then(|xy| xy.checked_mul(wz as usize))
+            .ok_or_else(|| {
+                Error::Pipeline(format!("workgroup size ({wx}, {wy}, {wz}) overflows"))
+            })?;
+        let max_total = raw.maxTotalThreadsPerThreadgroup();
+        if total > max_total {
+            return Err(Error::Pipeline(format!(
+                "workgroup thread count {total} exceeds pipeline limit {max_total}"
+            )));
+        }
+
+        let meta = Rc::new(ComputePipelineMeta {
+            workgroup_size: ep.workgroup_size,
+            bindings: ep.bindings.clone(),
+            sized_bindings: module.sized_bindings().to_vec(),
+        });
+        Ok(Self { raw, meta })
+    }
+
+    pub(crate) fn raw(&self) -> &ProtocolObject<dyn MTLComputePipelineState> {
+        &self.raw
+    }
+
+    pub(crate) fn meta(&self) -> &Rc<ComputePipelineMeta> {
         &self.meta
     }
 }

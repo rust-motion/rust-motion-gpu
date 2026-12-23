@@ -10,7 +10,7 @@ use objc2_metal::{
 };
 
 use crate::metal::encoder::CommandEncoder;
-use crate::metal::pipeline::{RenderPipeline, ShaderModule};
+use crate::metal::pipeline::{ComputePipeline, RenderPipeline, ShaderModule};
 use crate::metal::resource::{Buffer, Readback, Texture};
 use crate::{Blend, Error, Format, TextureDescriptor};
 
@@ -136,6 +136,15 @@ impl Device {
         blend: Blend,
     ) -> Result<RenderPipeline, Error> {
         RenderPipeline::new(&self.device, module, vertex, fragment, target, blend)
+    }
+
+    /// Builds a compute pipeline from the named compute entry point of `module`.
+    pub fn compute_pipeline(
+        &self,
+        module: &ShaderModule,
+        entry: &str,
+    ) -> Result<ComputePipeline, Error> {
+        ComputePipeline::new(&self.device, module, entry)
     }
 
     #[allow(dead_code)] // used by Task 5
