@@ -147,6 +147,7 @@ impl RenderPipeline {
 #[derive(Debug)]
 pub(crate) struct ComputePipelineMeta {
     pub workgroup_size: [u32; 3],
+    pub workgroup_memory: Vec<u64>,
     pub bindings: Vec<Binding>,
     pub sized_bindings: Vec<u32>,
 }
@@ -180,6 +181,17 @@ impl ComputePipeline {
             )));
         }
 
+        let needed = ep
+            .workgroup_memory
+            .iter()
+            .fold(0u64, |total, &length| total.saturating_add(length));
+        let available = device.maxThreadgroupMemoryLength() as u64;
+        if needed > available {
+            return Err(Error::Pipeline(format!(
+                "workgroup memory of {needed} bytes exceeds the device limit of {available}"
+            )));
+        }
+
         let function = module.function(ep)?;
         let raw = device
             .newComputePipelineStateWithFunction_error(&function)
@@ -200,6 +212,7 @@ impl ComputePipeline {
 
         let meta = Rc::new(ComputePipelineMeta {
             workgroup_size: ep.workgroup_size,
+            workgroup_memory: ep.workgroup_memory.clone(),
             bindings: ep.bindings.clone(),
             sized_bindings: module.sized_bindings().to_vec(),
         });

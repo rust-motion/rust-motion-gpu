@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
@@ -42,6 +42,18 @@ impl CommandEncoder {
 
     /// Encodes a render pass targeting `target`.
     pub fn render_pass<F>(&mut self, target: &Texture, load: LoadOp, encode: F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut RenderPass<'_>) -> Result<(), Error>,
+    {
+        autoreleasepool(|_| self.record_render_pass(target, load, encode))
+    }
+
+    fn record_render_pass<F>(
+        &mut self,
+        target: &Texture,
+        load: LoadOp,
+        encode: F,
+    ) -> Result<(), Error>
     where
         F: FnOnce(&mut RenderPass<'_>) -> Result<(), Error>,
     {
@@ -88,6 +100,13 @@ impl CommandEncoder {
     where
         F: FnOnce(&mut ComputePass<'_>) -> Result<(), Error>,
     {
+        autoreleasepool(|_| self.record_compute_pass(encode))
+    }
+
+    fn record_compute_pass<F>(&mut self, encode: F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut ComputePass<'_>) -> Result<(), Error>,
+    {
         let encoder = self
             .command_buffer
             .computeCommandEncoder()
@@ -109,6 +128,10 @@ impl CommandEncoder {
         texture: &Texture,
         readback: &Readback,
     ) -> Result<(), Error> {
+        autoreleasepool(|_| self.record_copy(texture, readback))
+    }
+
+    fn record_copy(&mut self, texture: &Texture, readback: &Readback) -> Result<(), Error> {
         if texture.width() != readback.width() || texture.height() != readback.height() {
             return Err(Error::Binding(format!(
                 "readback dimensions {}x{} do not match texture dimensions {}x{}",
@@ -160,7 +183,7 @@ impl CommandEncoder {
 
     /// Commits the recorded work to the GPU queue.
     pub fn submit(self) -> Submission {
-        self.command_buffer.commit();
+        autoreleasepool(|_| self.command_buffer.commit());
         *self.submission_slot.borrow_mut() = Some(self.command_buffer.clone());
         Submission {
             command_buffer: self.command_buffer,
@@ -381,6 +404,15 @@ impl ComputePass<'_> {
 
         if self.pipeline_dirty {
             self.encoder.setComputePipelineState(pipeline.raw());
+            for (index, &length) in meta.workgroup_memory.iter().enumerate() {
+                // SAFETY: `index` counts the pipeline's `threadgroup` arguments, and each
+                // `length` is a multiple of 16 whose total `ComputePipeline::new` checked
+                // against the device limit.
+                unsafe {
+                    self.encoder
+                        .setThreadgroupMemoryLength_atIndex(length as usize, index);
+                }
+            }
             self.pipeline_dirty = false;
         }
 
@@ -475,7 +507,7 @@ pub struct Submission {
 impl Submission {
     /// Blocks until the submitted GPU work finishes and returns any execution error.
     pub fn wait(self) -> Result<(), Error> {
-        wait_for_command_buffer(&self.command_buffer)
+        autoreleasepool(|_| wait_for_command_buffer(&self.command_buffer))
     }
 }
 

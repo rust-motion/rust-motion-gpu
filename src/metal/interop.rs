@@ -2,6 +2,7 @@
 
 pub use objc2_core_video::CVPixelBuffer;
 
+use objc2::rc::autoreleasepool;
 use objc2_core_video::{
     CVPixelBufferGetHeight, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
     CVPixelBufferGetWidth, CVPixelBufferIsPlanar, kCVPixelFormatType_32BGRA,
@@ -22,6 +23,10 @@ impl Device {
         &self,
         pixel_buffer: &CVPixelBuffer,
     ) -> Result<Texture, Error> {
+        autoreleasepool(|_| self.import_pixel_buffer(pixel_buffer))
+    }
+
+    fn import_pixel_buffer(&self, pixel_buffer: &CVPixelBuffer) -> Result<Texture, Error> {
         let format_type = CVPixelBufferGetPixelFormatType(pixel_buffer);
         if format_type != kCVPixelFormatType_32BGRA {
             return Err(Error::PixelBuffer(format!(
@@ -46,6 +51,24 @@ impl Device {
             Error::InvalidSize(format!("pixel buffer height {height_usize} overflows u32"))
         })?;
         validate_texture_size(width, height)?;
+
+        // Metal asserts, aborting the process, on a surface it cannot lay a texture over.
+        if iosurface.width() != width_usize || iosurface.height() != height_usize {
+            return Err(Error::PixelBuffer(format!(
+                "IOSurface is {}x{}, pixel buffer is {width}x{height}",
+                iosurface.width(),
+                iosurface.height()
+            )));
+        }
+        let alignment = self
+            .raw()
+            .minimumLinearTextureAlignmentForPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        let bytes_per_row = iosurface.bytes_per_row();
+        if !bytes_per_row.is_multiple_of(alignment) {
+            return Err(Error::PixelBuffer(format!(
+                "IOSurface row stride of {bytes_per_row} bytes is not a multiple of {alignment}"
+            )));
+        }
 
         // SAFETY: `validate_texture_size` guarantees width and height are non-zero and within
         // `MAX_TEXTURE_DIMENSION`, and `BGRA8Unorm` is a valid 2D color format.

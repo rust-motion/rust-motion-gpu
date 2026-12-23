@@ -240,3 +240,75 @@ fn an_oversized_workgroup_is_an_error() {
         .and_then(|module| device.compute_pipeline(&module, "main"));
     assert!(matches!(result, Err(Error::Shader(_) | Error::Pipeline(_))));
 }
+
+#[test]
+fn workgroup_memory_is_bound_and_keeps_its_values() {
+    let Some(device) = common::device() else {
+        return;
+    };
+    let module = device
+        .shader_module(
+            r#"
+var<workgroup> first: array<f32, 4>;
+var<workgroup> second: vec3<f32>;
+@group(0) @binding(0) var dst: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(1)
+fn main() {
+    first[3] = 0.6;
+    second = vec3<f32>(0.2);
+    workgroupBarrier();
+    textureStore(dst, vec2<u32>(0u), vec4<f32>(first[3], second.z, first[0], 1.0));
+}
+"#,
+        )
+        .unwrap();
+    let pipeline = device.compute_pipeline(&module, "main").unwrap();
+    let output = device
+        .texture(&TextureDescriptor {
+            width: 1,
+            height: 1,
+            format: Format::Rgba8Unorm,
+            usage: TextureUsage {
+                render_target: false,
+                storage: true,
+            },
+        })
+        .unwrap();
+    let readback = device.readback(1, 1, Format::Rgba8Unorm).unwrap();
+    let mut encoder = device.encoder().unwrap();
+    encoder
+        .compute_pass(|pass| {
+            pass.set_pipeline(&pipeline);
+            pass.set_texture(0, &output);
+            pass.dispatch(1, 1, 1)
+        })
+        .unwrap();
+    encoder.copy_to_readback(&output, &readback).unwrap();
+    encoder.submit().wait().unwrap();
+    let mut bytes = Vec::new();
+    readback.read(&mut bytes).unwrap();
+    assert_eq!(bytes, [153, 51, 0, 255]);
+}
+
+#[test]
+fn workgroup_memory_over_the_device_limit_is_an_error() {
+    let Some(device) = common::device() else {
+        return;
+    };
+    let module = device
+        .shader_module(
+            r#"
+var<workgroup> big: array<f32, 100000>;
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+    out[0] = big[99999];
+}
+"#,
+        )
+        .unwrap();
+    assert!(matches!(
+        device.compute_pipeline(&module, "main"),
+        Err(Error::Pipeline(_))
+    ));
+}

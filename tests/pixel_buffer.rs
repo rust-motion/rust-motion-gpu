@@ -7,12 +7,17 @@ mod common;
 use std::ptr::{NonNull, null_mut};
 
 use common::{encode_rects, rect};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
-    kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
+    CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferCreateWithIOSurface,
+    CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferMetalCompatibilityKey, kCVPixelFormatType_32BGRA,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
+};
+use objc2_io_surface::{
+    IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow, kIOSurfaceHeight,
+    kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
 use rust_motion_gpu::Error;
 
@@ -122,4 +127,58 @@ fn unsupported_pixel_buffers_are_rejected() {
             Err(Error::PixelBuffer(_))
         ));
     }
+}
+
+/// A 32BGRA pixel buffer over a caller-made surface with an unaligned row stride.
+fn pixel_buffer_with_stride(
+    width: i32,
+    height: i32,
+    bytes_per_row: i32,
+) -> CFRetained<CVPixelBuffer> {
+    // SAFETY: IOSurface exposes these keys as immutable global `CFString` constants.
+    let keys: [&CFString; 5] = unsafe {
+        [
+            kIOSurfaceWidth,
+            kIOSurfaceHeight,
+            kIOSurfaceBytesPerElement,
+            kIOSurfaceBytesPerRow,
+            kIOSurfacePixelFormat,
+        ]
+    };
+    let numbers = [
+        width,
+        height,
+        4,
+        bytes_per_row,
+        kCVPixelFormatType_32BGRA as i32,
+    ]
+    .map(CFNumber::new_i32);
+    let values: [&CFType; 5] = [0, 1, 2, 3, 4].map(|i| numbers[i].as_ref());
+    let properties: CFRetained<CFDictionary<CFString, CFType>> =
+        CFDictionary::from_slices(&keys, &values);
+    // SAFETY: Every key is an IOSurface property key and every value is a `CFNumber`.
+    let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }.expect("IOSurfaceCreate");
+
+    let mut raw: *mut CVPixelBuffer = null_mut();
+    // SAFETY: `surface` is a live IOSurface and `raw` is a valid out-pointer.
+    let status =
+        unsafe { CVPixelBufferCreateWithIOSurface(None, &surface, None, NonNull::from(&mut raw)) };
+    assert_eq!(status, kCVReturnSuccess, "CVPixelBufferCreateWithIOSurface");
+    let non_null = NonNull::new(raw).expect("null pixel buffer");
+    // SAFETY: The call succeeded and transferred ownership of one retained object.
+    unsafe { CFRetained::from_raw(non_null) }
+}
+
+#[test]
+fn an_unaligned_row_stride_is_rejected() {
+    let Some(device) = common::device() else {
+        return;
+    };
+    let buffer = pixel_buffer_with_stride(5, 4, 20);
+    assert!(matches!(
+        device.texture_from_pixel_buffer(&buffer),
+        Err(Error::PixelBuffer(_))
+    ));
+    let aligned = pixel_buffer_with_stride(5, 4, 32);
+    device.texture_from_pixel_buffer(&aligned).unwrap();
 }

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLTexture};
 
@@ -90,10 +90,24 @@ impl Texture {
     }
 }
 
-#[derive(Debug, Default)]
-struct ReadbackState {
+#[derive(Debug)]
+struct ReadbackState<T> {
     has_completed: bool,
-    pending: Vec<CommandBufferSlot>,
+    pending: Vec<T>,
+}
+
+impl<T> ReadbackState<T> {
+    fn settle(&mut self, mut wait: impl FnMut(T) -> Result<(), Error>) -> Result<(), Error> {
+        // Every copy is waited for, even after a failure: the GPU must be done with the buffer
+        // before the CPU reads it again.
+        let mut result = Ok(());
+        for copy in self.pending.drain(..) {
+            let waited = wait(copy);
+            result = result.and(waited);
+        }
+        self.has_completed = result.is_ok();
+        result
+    }
 }
 
 /// Shared-memory buffer receiving tightly packed texels copied from a [`Texture`].
@@ -105,7 +119,7 @@ pub struct Readback {
     format: Format,
     row_bytes: usize,
     byte_len: usize,
-    state: RefCell<ReadbackState>,
+    state: RefCell<ReadbackState<CommandBufferSlot>>,
 }
 
 impl Readback {
@@ -124,16 +138,28 @@ impl Readback {
             format,
             row_bytes,
             byte_len,
-            state: RefCell::new(ReadbackState::default()),
+            state: RefCell::new(ReadbackState {
+                has_completed: false,
+                pending: Vec::new(),
+            }),
         }
     }
 
     /// Waits for all submitted copies into this readback and copies tightly packed rows into `out`.
     pub fn read(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+        autoreleasepool(|_| self.read_completed(out))
+    }
+
+    fn read_completed(&self, out: &mut Vec<u8>) -> Result<(), Error> {
         let mut state = self.state.borrow_mut();
+        // An empty slot nobody else holds belongs to an encoder that was dropped unsubmitted, so
+        // its copy never runs.
+        state
+            .pending
+            .retain(|slot| slot.borrow().is_some() || Rc::strong_count(slot) > 1);
         if !state.has_completed && state.pending.is_empty() {
             return Err(Error::Execution(
-                "no copy has been recorded into this readback".into(),
+                "no completed or pending copy into this readback".into(),
             ));
         }
         if state.pending.iter().any(|slot| slot.borrow().is_none()) {
@@ -141,14 +167,13 @@ impl Readback {
                 "a copy into this readback has not been submitted".into(),
             ));
         }
-        for slot in state.pending.drain(..) {
+        state.settle(|slot| {
             let cmd_buf = slot
                 .borrow()
                 .clone()
                 .ok_or_else(|| Error::Execution("readback copy was not submitted".into()))?;
-            wait_for_command_buffer(&cmd_buf)?;
-        }
-        state.has_completed = true;
+            wait_for_command_buffer(&cmd_buf)
+        })?;
         drop(state);
 
         let ptr = self.buffer.contents().as_ptr().cast::<u8>();
@@ -202,4 +227,30 @@ pub(crate) fn wait_for_command_buffer(
         .map(|error| error.localizedDescription().to_string())
         .unwrap_or_else(|| format!("command buffer status {status:?}"));
     Err(Error::Execution(detail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_copy_still_waits_for_the_rest_and_forgets_the_old_result() {
+        let mut state = ReadbackState {
+            has_completed: true,
+            pending: vec![1, 2, 3],
+        };
+        let mut waited = Vec::new();
+        let result = state.settle(|copy| {
+            waited.push(copy);
+            match copy {
+                1 => Err(Error::Execution("first".into())),
+                2 => Err(Error::Execution("second".into())),
+                _ => Ok(()),
+            }
+        });
+        assert!(matches!(result, Err(Error::Execution(message)) if message == "first"));
+        assert_eq!(waited, [1, 2, 3]);
+        assert!(!state.has_completed);
+        assert!(state.pending.is_empty());
+    }
 }

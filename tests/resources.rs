@@ -141,3 +141,57 @@ fn mismatched_resources_are_rejected() {
     let pass = encoder.render_pass(&storage_only, LoadOp::Load, |_| Ok(()));
     assert!(matches!(pass, Err(Error::Binding(_))));
 }
+
+#[test]
+fn a_dropped_encoder_does_not_poison_the_readback() {
+    let Some(device) = common::device() else {
+        return;
+    };
+    let target = texture(&device, 4, 2, Format::Rgba8Unorm, TARGET);
+    let readback = device.readback(4, 2, Format::Rgba8Unorm).unwrap();
+    let mut abandoned = device.encoder().unwrap();
+    abandoned.copy_to_readback(&target, &readback).unwrap();
+    drop(abandoned);
+
+    let mut bytes = Vec::new();
+    assert!(matches!(
+        readback.read(&mut bytes),
+        Err(Error::Execution(_))
+    ));
+
+    let mut encoder = device.encoder().unwrap();
+    encoder
+        .render_pass(&target, LoadOp::Clear([0.2, 0.4, 0.6, 1.0]), |_| Ok(()))
+        .unwrap();
+    encoder.copy_to_readback(&target, &readback).unwrap();
+    encoder.submit().wait().unwrap();
+    readback.read(&mut bytes).unwrap();
+    assert_eq!(bytes, [51, 102, 153, 255].repeat(8));
+}
+
+#[test]
+fn new_textures_are_transparent_black() {
+    let Some(device) = common::device() else {
+        return;
+    };
+    let storage_only = TextureUsage {
+        render_target: false,
+        storage: true,
+    };
+    for (format, usage) in [
+        (Format::Rgba8Unorm, TARGET),
+        (Format::Bgra8Unorm, TARGET),
+        (Format::Rgba8Unorm, storage_only),
+        (Format::Rgba8Unorm, TextureUsage::default()),
+    ] {
+        let source = texture(&device, 512, 512, format, usage);
+        let readback = device.readback(512, 512, format).unwrap();
+        let mut encoder = device.encoder().unwrap();
+        encoder.copy_to_readback(&source, &readback).unwrap();
+        encoder.submit().wait().unwrap();
+        let mut bytes = Vec::new();
+        readback.read(&mut bytes).unwrap();
+        let dirty = bytes.iter().filter(|&&byte| byte != 0).count();
+        assert_eq!(dirty, 0, "{format:?} {usage:?}");
+    }
+}

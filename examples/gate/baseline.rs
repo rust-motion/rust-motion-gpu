@@ -40,6 +40,7 @@ pub struct Baseline {
     blur_output: Option<wgpu::Texture>,
     readback_buffer: wgpu::Buffer,
     pixel_buffer: Option<CFRetained<CVPixelBuffer>>,
+    frame: Vec<u8>,
 }
 
 impl Baseline {
@@ -349,6 +350,7 @@ impl Baseline {
             blur_output,
             readback_buffer,
             pixel_buffer,
+            frame: Vec::new(),
         })
     }
 
@@ -459,6 +461,13 @@ impl Baseline {
                 self.height as usize,
                 pb,
             )?;
+        } else {
+            // Both backends end a frame with tightly packed pixels in a reused `Vec`.
+            self.frame.clear();
+            for row in mapped.chunks(self.padded_bytes_per_row as usize) {
+                self.frame
+                    .extend_from_slice(&row[..self.width as usize * 4]);
+            }
         }
         drop(mapped);
         self.readback_buffer.unmap();
@@ -523,4 +532,18 @@ fn copy_rows_into_pixel_buffer(
         return Err(format!("CVPixelBufferUnlockBaseAddress failed with status {unlock}").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenes::{SEED, rects};
+
+    #[test]
+    fn rendering_copies_the_frame_to_cpu_memory_like_the_other_backend() {
+        let mut baseline = Baseline::new(Scene::Rects, 100, 50).unwrap();
+        baseline.render(&rects(8, 100, 50, SEED)).unwrap();
+        assert_eq!(baseline.frame.len(), 100 * 50 * 4);
+        assert_eq!(baseline.frame, baseline.snapshot().unwrap());
+    }
 }
