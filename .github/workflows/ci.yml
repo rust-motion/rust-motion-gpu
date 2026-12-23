@@ -23,7 +23,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        include:
+          - os: macos-latest
+            require_gpu: "1"
+          - os: ubuntu-latest
+            require_gpu: ""
+    env:
+      RUST_MOTION_REQUIRE_GPU: ${{ matrix.require_gpu }}
+      MTL_DEBUG_LAYER: "1"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

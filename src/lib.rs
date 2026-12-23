@@ -6,8 +6,12 @@
 //! [Rust Motion]: https://github.com/rust-motion/rust-motion
 
 mod error;
+#[cfg(target_os = "macos")]
+mod metal;
 mod shader;
 mod types;
 
 pub use error::Error;
-pub use types::Format;
+#[cfg(target_os = "macos")]
+pub use metal::{Buffer, CommandEncoder, Device, Readback, RenderPass, Submission, Texture};
+pub use types::{Format, LoadOp, TextureDescriptor, TextureUsage};

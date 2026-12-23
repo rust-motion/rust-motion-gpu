@@ -26,6 +26,8 @@ cargo test --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
 ```
 
+On macOS, run tests with `MTL_DEBUG_LAYER=1` (`MTL_DEBUG_LAYER=1 cargo test --locked`).
+
 ## Rules
 
 - One crate. Split it only for a real dependency, release or build-time problem. No empty
