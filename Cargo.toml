@@ -1,0 +1,19 @@
+[package]
+name = "rust-motion-gpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Narrow GPU layer for the Rust Motion renderer: Metal first, then Vulkan."
+authors = ["Rust Motion Contributors"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rust-motion/rust-motion-gpu"
+readme = "README.md"
+# Not published to crates.io yet.
+publish = false
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
