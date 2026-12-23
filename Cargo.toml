@@ -17,3 +17,7 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+naga = { version = "31.0.1", features = ["wgsl-in", "msl-out"] }
+thiserror = "2"
