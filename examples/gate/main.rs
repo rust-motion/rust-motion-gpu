@@ -8,17 +8,16 @@ mod scenes;
 mod stats;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        return Err("the Metal gate runs on macOS only".into());
-    }
+    run()
+}
 
-    #[cfg(target_os = "macos")]
-    run_macos()
+#[cfg(not(target_os = "macos"))]
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    Err("the Metal gate runs on macOS only".into())
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::process::Command;
     use std::time::Instant;
 
