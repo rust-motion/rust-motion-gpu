@@ -33,7 +33,14 @@ objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
 
 [dev-dependencies]
 bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
 tiny-skia = "0.12"
+wgpu = "22"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-core-foundation = "0.3.2"
+
+[[example]]
+name = "gate"
+path = "examples/gate/main.rs"
+test = true

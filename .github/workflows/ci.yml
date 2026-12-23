@@ -49,6 +49,10 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Gate smoke run
+        if: runner.os == 'macOS'
+        run: cargo run --locked --example gate -- --resolutions 720p --rounds 1 --frames 2
+
       - name: Documentation
         run: cargo doc --locked --no-deps
         env:
