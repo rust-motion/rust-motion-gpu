@@ -2,8 +2,9 @@
 
 A narrow GPU layer for the [Rust Motion](https://github.com/rust-motion/rust-motion) renderer.
 
-> **Status: early development.** Nothing is usable yet. Rust Motion still renders with `wgpu`
-> and its CPU reference renderer.
+> **Status: stage 1 (Metal vertical slice) implemented; gate measured.** Rust Motion still renders
+> with `wgpu` and its CPU reference renderer. See the gate report in
+> [docs/performance/2026-12-23-metal-gate.md](docs/performance/2026-12-23-metal-gate.md).
 
 ## Scope
 

@@ -3,7 +3,18 @@
 //! The crate is meant to replace `wgpu` in Rust Motion: Metal first, then Vulkan, with WGSL
 //! shaders translated by `naga`. It is not a general-purpose graphics API.
 //!
-//! Nothing is implemented yet. The scope and the gates between stages are recorded in
-//! `docs/superpowers/specs/`.
-//!
 //! [Rust Motion]: https://github.com/rust-motion/rust-motion
+
+mod error;
+#[cfg(target_os = "macos")]
+mod metal;
+mod shader;
+mod types;
+
+pub use error::Error;
+#[cfg(target_os = "macos")]
+pub use metal::{
+    Buffer, CVPixelBuffer, CommandEncoder, ComputePass, ComputePipeline, Device, Readback,
+    RenderPass, RenderPipeline, ShaderModule, Submission, Texture,
+};
+pub use types::{Blend, Format, LoadOp, TextureDescriptor, TextureUsage};
